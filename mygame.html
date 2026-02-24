@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Neon Dash</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #0a0a0c;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none;
+        }
+        canvas {
+            display: block;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 20px;
+            color: white;
+            text-shadow: 0 0 10px rgba(0,255,255,0.5);
+        }
+        .menu-card {
+            pointer-events: auto;
+            background: rgba(15, 15, 20, 0.9);
+            border: 2px solid #00f2ff;
+            box-shadow: 0 0 20px rgba(0, 242, 255, 0.3);
+            border-radius: 15px;
+            padding: 2rem;
+            text-align: center;
+            max-width: 400px;
+            margin: auto;
+        }
+        .btn {
+            background: #00f2ff;
+            color: #0a0a0c;
+            padding: 12px 30px;
+            border-radius: 25px;
+            font-weight: bold;
+            text-transform: uppercase;
+            cursor: pointer;
+            transition: all 0.2s;
+            border: none;
+            margin-top: 20px;
+            display: inline-block;
+        }
+        .btn:hover {
+            transform: scale(1.05);
+            box-shadow: 0 0 15px #00f2ff;
+        }
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div class="flex justify-between items-start w-full px-4">
+            <div class="text-2xl font-bold tracking-wider">SCORE: <span id="score-val">0</span></div>
+            <div class="text-xl opacity-80">BEST: <span id="high-score-val">0</span></div>
+        </div>
+
+        <!-- Start Menu -->
+        <div id="start-menu" class="menu-card">
+            <h1 class="text-4xl font-black mb-4 text-cyan-400">NEON DASH</h1>
+            <p class="text-gray-300 mb-6">Avoid the red blocks. Collect the gold sparks. Stay alive.</p>
+            <div class="text-sm text-gray-400 mb-6">
+                Desktop: Arrow Keys / WASD<br>
+                Mobile: Drag to move
+            </div>
+            <button class="btn" onclick="startGame()">Start Game</button>
+        </div>
+
+        <!-- Game Over Menu -->
+        <div id="game-over-menu" class="menu-card hidden">
+            <h2 class="text-3xl font-bold mb-2 text-red-500">CRASHED!</h2>
+            <p class="text-xl mb-4">Final Score: <span id="final-score">0</span></p>
+            <button class="btn" onclick="startGame()">Try Again</button>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreEl = document.getElementById('score-val');
+        const highScoreEl = document.getElementById('high-score-val');
+        const finalScoreEl = document.getElementById('final-score');
+        const startMenu = document.getElementById('start-menu');
+        const gameOverMenu = document.getElementById('game-over-menu');
+
+        let gameState = 'menu'; // menu, playing, gameover
+        let score = 0;
+        let highScore = 0;
+        let animationId;
+        
+        // Game Constants
+        const PLAYER_SIZE = 12;
+        const OBSTACLE_SPEED_BASE = 4;
+        const SPAWN_RATE_BASE = 1000; // ms
+        
+        // Player object
+        const player = {
+            x: 0,
+            y: 0,
+            targetX: 0,
+            targetY: 0,
+            trail: []
+        };
+
+        let obstacles = [];
+        let particles = [];
+        let pickups = [];
+        let lastObstacleTime = 0;
+        let lastPickupTime = 0;
+        let difficultyMultiplier = 1;
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            if (gameState === 'menu') {
+                player.x = canvas.width / 2;
+                player.y = canvas.height * 0.7;
+            }
+        }
+
+        window.addEventListener('resize', resize);
+        resize();
+
+        // Input Handling
+        const keys = {};
+        window.addEventListener('keydown', e => keys[e.code] = true);
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+        // Touch/Mouse Handling
+        let isTouching = false;
+        const handleInput = (e) => {
+            const t = e.touches ? e.touches[0] : e;
+            player.targetX = t.clientX;
+            player.targetY = t.clientY;
+            isTouching = true;
+        };
+
+        window.addEventListener('mousedown', () => isTouching = true);
+        window.addEventListener('mouseup', () => isTouching = false);
+        window.addEventListener('mousemove', handleInput);
+        window.addEventListener('touchstart', handleInput);
+        window.addEventListener('touchmove', handleInput);
+        window.addEventListener('touchend', () => isTouching = false);
+
+        function spawnObstacle() {
+            const size = 20 + Math.random() * 40;
+            const side = Math.floor(Math.random() * 4);
+            let x, y, vx, vy;
+
+            // Spawn from edges
+            if (side === 0) { // Top
+                x = Math.random() * canvas.width;
+                y = -size;
+                vx = (Math.random() - 0.5) * 2;
+                vy = OBSTACLE_SPEED_BASE * difficultyMultiplier;
+            } else if (side === 1) { // Bottom
+                x = Math.random() * canvas.width;
+                y = canvas.height + size;
+                vx = (Math.random() - 0.5) * 2;
+                vy = -OBSTACLE_SPEED_BASE * difficultyMultiplier;
+            } else if (side === 2) { // Left
+                x = -size;
+                y = Math.random() * canvas.height;
+                vx = OBSTACLE_SPEED_BASE * difficultyMultiplier;
+                vy = (Math.random() - 0.5) * 2;
+            } else { // Right
+                x = canvas.width + size;
+                y = Math.random() * canvas.height;
+                vx = -OBSTACLE_SPEED_BASE * difficultyMultiplier;
+                vy = (Math.random() - 0.5) * 2;
+            }
+
+            obstacles.push({ x, y, size, vx, vy, color: '#ff3366' });
+        }
+
+        function spawnPickup() {
+            pickups.push({
+                x: 50 + Math.random() * (canvas.width - 100),
+                y: 50 + Math.random() * (canvas.height - 100),
+                size: 8,
+                pulse: 0
+            });
+        }
+
+        function createExplosion(x, y, color) {
+            for (let i = 0; i < 15; i++) {
+                particles.push({
+                    x, y,
+                    vx: (Math.random() - 0.5) * 10,
+                    vy: (Math.random() - 0.5) * 10,
+                    life: 1.0,
+                    color: color
+                });
+            }
+        }
+
+        function startGame() {
+            gameState = 'playing';
+            score = 0;
+            difficultyMultiplier = 1;
+            obstacles = [];
+            pickups = [];
+            particles = [];
+            player.x = canvas.width / 2;
+            player.y = canvas.height / 2;
+            player.targetX = player.x;
+            player.targetY = player.y;
+            player.trail = [];
+            
+            scoreEl.innerText = '0';
+            startMenu.classList.add('hidden');
+            gameOverMenu.classList.add('hidden');
+            
+            if (!animationId) animate();
+        }
+
+        function gameOver() {
+            gameState = 'gameover';
+            createExplosion(player.x, player.y, '#00f2ff');
+            finalScoreEl.innerText = Math.floor(score);
+            if (score > highScore) {
+                highScore = Math.floor(score);
+                highScoreEl.innerText = highScore;
+            }
+            gameOverMenu.classList.remove('hidden');
+        }
+
+        function update(delta) {
+            if (gameState !== 'playing') return;
+
+            // Handle Movement
+            const moveSpeed = 0.15;
+            if (keys['ArrowUp'] || keys['KeyW']) player.y -= 7;
+            if (keys['ArrowDown'] || keys['KeyS']) player.y += 7;
+            if (keys['ArrowLeft'] || keys['KeyA']) player.x -= 7;
+            if (keys['ArrowRight'] || keys['KeyD']) player.x += 7;
+
+            if (isTouching) {
+                player.x += (player.targetX - player.x) * moveSpeed;
+                player.y += (player.targetY - player.y) * moveSpeed;
+            }
+
+            // Boundaries
+            player.x = Math.max(PLAYER_SIZE, Math.min(canvas.width - PLAYER_SIZE, player.x));
+            player.y = Math.max(PLAYER_SIZE, Math.min(canvas.height - PLAYER_SIZE, player.y));
+
+            // Trail
+            player.trail.push({x: player.x, y: player.y});
+            if (player.trail.length > 15) player.trail.shift();
+
+            // Difficulty ramping
+            difficultyMultiplier += 0.0001;
+            score += 0.1;
+            scoreEl.innerText = Math.floor(score);
+
+            // Spawning
+            const now = Date.now();
+            if (now - lastObstacleTime > (SPAWN_RATE_BASE / difficultyMultiplier)) {
+                spawnObstacle();
+                lastObstacleTime = now;
+            }
+            if (now - lastPickupTime > 3000) {
+                spawnPickup();
+                lastPickupTime = now;
+            }
+
+            // Obstacles Logic
+            for (let i = obstacles.length - 1; i >= 0; i--) {
+                const o = obstacles[i];
+                o.x += o.vx;
+                o.y += o.vy;
+
+                // Collision
+                const dx = player.x - o.x;
+                const dy = player.y - o.y;
+                const dist = Math.sqrt(dx*dx + dy*dy);
+                if (dist < PLAYER_SIZE + o.size/2) {
+                    gameOver();
+                }
+
+                // Cleanup
+                if (o.x < -100 || o.x > canvas.width + 100 || o.y < -100 || o.y > canvas.height + 100) {
+                    obstacles.splice(i, 1);
+                }
+            }
+
+            // Pickup Logic
+            for (let i = pickups.length - 1; i >= 0; i--) {
+                const p = pickups[i];
+                p.pulse += 0.1;
+                const dx = player.x - p.x;
+                const dy = player.y - p.y;
+                const dist = Math.sqrt(dx*dx + dy*dy);
+                if (dist < PLAYER_SIZE + p.size) {
+                    score += 50;
+                    createExplosion(p.x, p.y, '#ffd700');
+                    pickups.splice(i, 1);
+                }
+            }
+
+            // Particles
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.life -= 0.02;
+                if (p.life <= 0) particles.splice(i, 1);
+            }
+        }
+
+        function draw() {
+            ctx.fillStyle = 'rgba(10, 10, 12, 0.2)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Draw Trail
+            ctx.beginPath();
+            ctx.strokeStyle = 'rgba(0, 242, 255, 0.3)';
+            ctx.lineWidth = 4;
+            player.trail.forEach((p, i) => {
+                if (i === 0) ctx.moveTo(p.x, p.y);
+                else ctx.lineTo(p.x, p.y);
+            });
+            ctx.stroke();
+
+            // Draw Player
+            if (gameState !== 'gameover') {
+                ctx.beginPath();
+                ctx.arc(player.x, player.y, PLAYER_SIZE, 0, Math.PI * 2);
+                ctx.fillStyle = '#00f2ff';
+                ctx.shadowBlur = 15;
+                ctx.shadowColor = '#00f2ff';
+                ctx.fill();
+                ctx.shadowBlur = 0;
+            }
+
+            // Draw Pickups
+            pickups.forEach(p => {
+                const s = p.size + Math.sin(p.pulse) * 3;
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, s, 0, Math.PI * 2);
+                ctx.fillStyle = '#ffd700';
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = '#ffd700';
+                ctx.fill();
+                ctx.shadowBlur = 0;
+            });
+
+            // Draw Obstacles
+            obstacles.forEach(o => {
+                ctx.fillStyle = o.color;
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = o.color;
+                ctx.fillRect(o.x - o.size/2, o.y - o.size/2, o.size, o.size);
+                ctx.shadowBlur = 0;
+            });
+
+            // Draw Particles
+            particles.forEach(p => {
+                ctx.globalAlpha = p.life;
+                ctx.fillStyle = p.color;
+                ctx.fillRect(p.x, p.y, 3, 3);
+            });
+            ctx.globalAlpha = 1.0;
+        }
+
+        function animate() {
+            update();
+            draw();
+            animationId = requestAnimationFrame(animate);
+        }
+
+        // Initial menu draw
+        function menuLoop() {
+            if (gameState === 'menu') {
+                draw();
+                requestAnimationFrame(menuLoop);
+            }
+        }
+        menuLoop();
+
+    </script>
+</body>
+</html>
